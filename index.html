@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>VIG System</title>
+<style>body{margin:0;background:#0a0a12;color:#eee;font-family:system-ui;overflow:hidden}canvas{display:block}#ui{position:absolute;top:12px;left:12px;background:rgba(0,0,0,.6);padding:8px 12px;border-radius:8px}button{background:#1a1a2a;color:#fff;border:1px solid #345;padding:6px 12px;border-radius:4px;cursor:pointer}</style></head>
+<body><div id="ui"><button id="regen">Regenerate</button></div><canvas id="c"></canvas>
+<script>
+const c=document.getElementById('c'),ctx=c.getContext('2d');
+function resize(){c.width=innerWidth;c.height=innerHeight;draw()}window.onresize=resize;
+function draw(){
+  ctx.fillStyle='#0a0a12';ctx.fillRect(0,0,c.width,c.height);
+  // grid / vig-style visualization
+  const cols=12,rows=8;
+  const cw=c.width/(cols+1),ch=c.height/(rows+1);
+  for(let i=0;i<cols;i++){
+    for(let j=0;j<rows;j++){
+      const x=(i+1)*cw,y=(j+1)*ch;
+      const hue=180+Math.random()*60;
+      ctx.fillStyle=`hsl(${hue},50%,${40+Math.random()*20}%)`;
+      ctx.beginPath();
+      ctx.arc(x,y,Math.random()*12+6,0,Math.PI*2);
+      ctx.fill();
+      // connections
+      if(i<cols-1){
+        ctx.strokeStyle=`rgba(100,180,255,${Math.random()*0.4})`;
+        ctx.beginPath();
+        ctx.moveTo(x,y);
+        ctx.lineTo(x+cw,y);
+        ctx.stroke();
+      }
+      if(j<rows-1){
+        ctx.strokeStyle=`rgba(100,180,255,${Math.random()*0.3})`;
+        ctx.beginPath();
+        ctx.moveTo(x,y);
+        ctx.lineTo(x,y+ch);
+        ctx.stroke();
+      }
+    }
+  }
+}
+document.getElementById('regen').onclick=draw;c.onclick=draw;resize();
+</script></body></html>
