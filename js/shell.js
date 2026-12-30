@@ -1,0 +1,103 @@
+// The liner: floor, walls, roof and end panels cut around windows, doors, hatches and canopies, all following the cabin volume.
+import * as THREE from 'three';
+import { Geo, M, V, clamp, lerp, look, tube, sweep, grid, prism, rrect, plate, box, circle, cyl, ringTorus, inset } from './geo.js';
+const D = Math.PI / 180;
+
+function strip(vol, reg, sd, bs, rows, take, o = {}) { // columns between slanted lines, rows by height; take(col mid t, row mid v) -> pen or null
+  const flip = (reg === 'floor' ? false : reg === 'roof' ? true : sd > 0) !== !!o.out, out = new Map();
+  for (let c = 0; c + 1 < bs.length; c++) for (let r = 0; r + 1 < rows.length; r++) {
+    const a = bs[c], b = bs[c + 1], pen = take((a.t + b.t) / 2, (rows[r] + rows[r + 1]) / 2); if (!pen) continue; let g = out.get(pen); if (!g) out.set(pen, (g = new Geo())); const o0 = g.p.length / 3;
+    for (const v of [rows[r], rows[r + 1]]) for (const q of [a, b]) { const t = clamp(q.t + q.s * (v - 0.5)), P = vol.pt(reg, t, v, sd), N = vol.nrm(reg, t, v, sd), d = o.off || 0, k = o.out ? -1 : 1; g.p.push(P[0] - N[0] * d, P[1] - N[1] * d, P[2] - N[2] * d); g.n.push(N[0] * k, N[1] * k, N[2] * k); g.u.push(-P[2], v * vol.size(reg, t)); }
+    if (flip) g.i.push(o0, o0 + 3, o0 + 1, o0, o0 + 2, o0 + 3); else g.i.push(o0, o0 + 1, o0 + 3, o0, o0 + 3, o0 + 2);
+  } return out;
+}
+const inside = (q, t, v) => { const e0 = q.t0 + (q.s0 || 0) * (v - 0.5), e1 = q.t1 + (q.s1 || 0) * (v - 0.5); return t > e0 && t < e1; };
+function lines(vol, list, step, a = 0, b = 1) { // sorted slanted lines with even filling between them
+  const m = [{ t: a, s: 0 }, { t: b, s: 0 }, ...list].sort((p, q) => p.t - q.t), o = [m[0]]; for (let i = 1; i < m.length; i++) { const p = m[i - 1], q = m[i], n = Math.max(1, Math.ceil((q.t - p.t) * vol.L / step)); if (q.t - p.t < 1e-5) continue; for (let k = 1; k <= n; k++) o.push({ t: lerp(p.t, q.t, k / n), s: lerp(p.s, q.s, k / n) }); } return o;
+}
+const rowsOf = (cuts, step) => { const m = [...new Set([0, 1, ...cuts].map(x => +clamp(x).toFixed(4)))].sort((a, b) => a - b), o = [m[0]]; for (let i = 1; i < m.length; i++) { const n = Math.max(1, Math.ceil((m[i] - m[i - 1]) / step)); for (let k = 1; k <= n; k++) o.push(lerp(m[i - 1], m[i], k / n)); } return o; };
+
+// rounded outline of an opening in liner coordinates: list of [t, v]
+export function outline(vol, reg, q, k = 5) {
+  const tm = (q.t0 + q.t1) / 2, w = (q.t1 - q.t0) * vol.L, h = (q.v1 - q.v0) * vol.size(reg, tm), r = Math.min(q.r ?? 0.05, w * 0.499, h * 0.499), ra = r / w, rb = r / h, pts = [];
+  const e = (a0, b0, a1, b1) => { const len = Math.hypot((a1 - a0) * w, (b1 - b0) * h), n = Math.max(1, Math.round(len / 0.14)); for (let i = 1; i < n; i++) pts.push([lerp(a0, a1, i / n), lerp(b0, b1, i / n)]); };
+  const c = [[1 - ra, rb, -90], [1 - ra, 1 - rb, 0], [ra, 1 - rb, 90], [ra, rb, 180]]; c.forEach(([ca, cb, d], i) => { for (let j = 0; j <= k; j++) { const a = (d + j / k * 90) * D; pts.push([ca + Math.cos(a) * ra, cb + Math.sin(a) * rb]); } const n = c[(i + 1) % 4], l = pts[pts.length - 1], a = n[2] * D; e(l[0], l[1], n[0] + Math.cos(a) * ra, n[1] + Math.sin(a) * rb); });
+  return pts.map(([a, b]) => { const v = lerp(q.v0, q.v1, b); return [clamp(lerp(q.t0 + (q.s0 || 0) * (v - 0.5), q.t1 + (q.s1 || 0) * (v - 0.5), a)), v]; });
+}
+function corners(vol, reg, q, sd, pen, slot, o = {}) { // fill between the square hole and its rounded outline
+  const pts = outline(vol, reg, q), g = new Geo(), flip = (reg === 'floor' ? false : reg === 'roof' ? true : sd > 0) !== !!o.out, sq = [[q.t1, q.v0, q.s1 || 0], [q.t1, q.v1, q.s1 || 0], [q.t0, q.v1, q.s0 || 0], [q.t0, q.v0, q.s0 || 0]].map(([t, v, s]) => [clamp(t + s * (v - 0.5)), v]);
+  const add = (t, v) => { const P = vol.pt(reg, t, v, sd), N = vol.nrm(reg, t, v, sd), d = o.off || 0, k = o.out ? -1 : 1; g.p.push(P[0] - N[0] * d, P[1] - N[1] * d, P[2] - N[2] * d); g.n.push(N[0] * k, N[1] * k, N[2] * k); g.u.push(-P[2], v * vol.size(reg, t)); return g.p.length / 3 - 1; };
+  const near = p => { let b = 0, d = 9; sq.forEach((s, i) => { const e = ((p[0] - s[0]) * vol.L) ** 2 + ((p[1] - s[1]) * 1) ** 2; if (e < d) { d = e; b = i; } }); return b; };
+  for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length], c = near([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]), s = sq[c]; const area = Math.abs((a[0] - s[0]) * (b[1] - s[1]) - (b[0] - s[0]) * (a[1] - s[1])); if (area < 1e-7) continue; const A = add(...s), B = add(...a), C = add(...b); if (flip) g.i.push(A, B, C); else g.i.push(A, C, B); }
+  pen.add(slot, g);
+}
+// thickness of the wall seen in an opening, with a rubber seal
+function reveal(vol, reg, q, sd, pen, slot, depth, seal = 'rubber', kit) {
+  const pts = outline(vol, reg, q), n = pts.length, P = pts.map(p => vol.pt(reg, p[0], p[1], sd)), N = pts.map(p => vol.nrm(reg, p[0], p[1], sd)), ctr = P.reduce((a, p) => V.add(a, p, 1 / n), [0, 0, 0]); const f = (u, v, i, j) => V.add(P[i % n], N[i % n], j ? -depth : 0.0005); let g = grid(n, 1, f, { wu: true }); const s = [g.n[0], g.n[1], g.n[2]]; if (V.dot(s, V.sub(ctr, P[0])) < 0) g = grid(n, 1, f, { wu: true, flip: true }); pen.add(slot, g);
+  if (seal) pen.add(seal, tube(P.map((p, i) => V.add(p, N[i], 0.002)), 0.0065, kit.seg(5, 4), { closed: true })); return { P, N, ctr };
+}
+export function paneGeo(vol, reg, q, sd, off, inv = null, rings = 4) { const pts = outline(vol, reg, q), c = [(q.t0 + q.t1) / 2, (q.v0 + q.v1) / 2]; const g = grid(pts.length, rings, (u, v, i) => { const p = pts[i % pts.length], t = lerp(c[0], p[0], v), w = lerp(c[1], p[1], v), a = vol.pt(reg, t, w, sd), N = vol.nrm(reg, t, w, sd); return V.add(a, N, -off); }, { wu: true }); void inv; return g; }
+
+// keep every opening inside the liner, whatever shape the cabin has been pulled into
+const tidy = (l, a, b) => (l || []).map(q => ({ ...q, v0: clamp(q.v0, a, 1), v1: clamp(q.v1, 0, b), t0: clamp(q.t0, 0.002, 1), t1: clamp(q.t1, 0, 0.998) })).filter(q => q.v1 - q.v0 > 0.03 && q.t1 - q.t0 > 0.004 && [q.v0, q.v1, q.t0, q.t1].every(Number.isFinite));
+export function buildShell(kit, vol, sp) {
+  sp = { ...sp, wins: tidy(sp.wins, 0.02, 0.97), roof: tidy(sp.roof, 0.02, 0.98), doors: (sp.doors || []).filter(d => d.t1 - d.t0 > 0.01) };
+  const S = kit.S, wallT = sp.wall ?? 0.05, side = { 1: S.L, [-1]: S.R }, step = 0.16 / Math.min(1.2, Math.max(0.7, kit.q)), slots = { floor: 'floor', lower: 'wall', upper: 'pillar', roof: 'liner', cap: 'wall', ...sp.slots }; const doorPen = {}, glassNodes = [];
+  // doors first, so panels can be handed to them
+  for (const d of sp.doors || []) {
+    const sd = d.side, tm = (d.t0 + d.t1) / 2, len = (d.t1 - d.t0) * vol.L, home = side[sd]; let m, acts, spd = 1.6;
+    if (d.kind === 'slide') { m = M(...vol.pt('lower', tm, 0.5, sd)); acts = [{ t: 'slide', d: [sd * 0.11, 0, 0], a: 0, b: 0.2 }, { t: 'slide', d: [0, 0, -len * 0.98 * (d.fwd ? -1 : 1)], a: 0.2, b: 1 }]; spd = 0.9; }
+    else if (d.kind === 'gull') { m = M(...vol.pt('upper', tm, 1, sd)); acts = [{ t: 'rot', ax: [0, 0, 1], to: sd * 78 * D }]; spd = 0.9; }
+    else if (d.kind === 'scissor') { const p = vol.pt('lower', d.t0, 0.75, sd); m = M(p[0] + sd * 0.05, p[1], p[2] - 0.05); acts = [{ t: 'rot', ax: [0, 0, 1], to: sd * 12 * D, a: 0, b: 0.3 }, { t: 'rot', ax: [1, 0, 0], to: 64 * D }]; spd = 1; }
+    else if (d.kind === 'suicide') { const p = vol.pt('lower', d.t1, 0.6, sd); m = M(p[0] + sd * 0.06, p[1], p[2]); acts = [{ t: 'rot', ax: [0, 1, 0], to: sd * 66 * D }]; }
+    else { const p = vol.pt('lower', d.t0, 0.6, sd); m = M(p[0] + sd * 0.06, p[1], p[2]); acts = [{ t: 'rot', ax: [0, 1, 0], to: -sd * (d.angle || 62) * D }]; }
+    d.pen = doorPen[d.id] = home.node_('Door_' + d.id, m, { keep: true, acts, label: d.label || 'Door', role: 'door', group: 'door', speed: spd }); d.pen.door = d;
+  }
+  const doorAt = (sd, t, v) => (sp.doors || []).find(d => d.side === sd && inside(d, t, v));
+  for (const sd of [1, -1]) {
+    const wins = (sp.wins || []).filter(w => !w.side || w.side === sd).map(w => ({ ...w, side: sd })), dd = (sp.doors || []).filter(d => d.side === sd), dl = dd.flatMap(d => [{ t: d.t0, s: d.s0 || 0 }, { t: d.t1, s: d.s1 || 0 }]);
+    const open = sp.open && sp.open.sides ? sp.open : null, cnp = sp.canopy, dtop = dd.some(d => d.half);
+    const pick = (t, v) => { if (cnp && t > cnp.t0 && t < cnp.t1) return null; const d = doorAt(sd, t, v); return d && !d.half ? d.pen : side[sd]; }; void open; void dtop;
+    for (const [p, g] of strip(vol, 'lower', sd, lines(vol, dl.map(q => ({ t: q.t, s: 0 })), step), rowsOf([], 0.17), (t, v) => { const d = dd.find(e => t > e.t0 && t < e.t1); return d ? d.pen : side[sd]; })) p.add(slots.lower, g);
+    const up = lines(vol, [...dl, ...wins.flatMap(w => [{ t: w.t0, s: w.s0 || 0 }, { t: w.t1, s: w.s1 || 0 }]), ...(cnp ? [{ t: cnp.t0, s: 0 }, { t: cnp.t1, s: 0 }] : [])], step), rows = rowsOf(wins.flatMap(w => [w.v0, w.v1]), 0.2);
+    for (const [p, g] of strip(vol, 'upper', sd, up, rows, (t, v) => (wins.some(w => v > w.v0 && v < w.v1 && inside(w, t, v)) ? null : pick(t, v)))) p.add(slots.upper, g);
+    for (const d of dd) { // outside of each door, its edges and seals
+      const line = [{ t: d.t0, s: 0 }, ...lines(vol, [], step, d.t0, d.t1), { t: d.t1, s: 0 }]; for (const [p, g] of strip(vol, 'lower', sd, line, rowsOf([], 0.25), () => d.pen, { off: 0.075, out: true })) p.add('skin', g);
+      if (!d.half) { const w2 = wins.filter(w => (w.t0 + w.t1) / 2 > d.t0 && (w.t0 + w.t1) / 2 < d.t1), l2 = lines(vol, [...w2.flatMap(w => [{ t: w.t0, s: w.s0 || 0 }, { t: w.t1, s: w.s1 || 0 }]), { t: d.t0, s: d.s0 || 0 }, { t: d.t1, s: d.s1 || 0 }], step); for (const [p, g] of strip(vol, 'upper', sd, l2, rows, (t, v) => (!inside(d, t, v) || w2.some(w => v > w.v0 && v < w.v1 && inside(w, t, v)) ? null : d.pen), { off: wallT, out: true })) p.add('skin', g); for (const w of w2) corners(vol, 'upper', w, sd, d.pen, 'skin', { off: wallT, out: true }); }
+      for (const e of [0, 1]) { const T = e ? d.t1 : d.t0, s = (e ? d.s1 : d.s0) || 0, path = []; for (let k = 0; k <= 6; k++) path.push(['lower', T, k / 6]); if (!d.half) for (let k = 1; k <= 6; k++) path.push(['upper', T + s * (k / 6 - 0.5), k / 6]); const P = path.map(q => vol.pt(q[0], clamp(q[1]), q[2], sd)), N = path.map(q => vol.nrm(q[0], clamp(q[1]), q[2], sd)); d.pen.add('rubber', grid(P.length - 1, 1, (u, v, i, j) => V.add(P[i], N[i], j ? -0.075 : 0), { flip: (e === 0) === (sd > 0) })); side[sd].add('rubber', tube(P.map((p, i) => V.add(p, N[i], 0.003)), 0.007, 5)); }
+    }
+    wins.forEach((w, wi) => {
+      const d = w.fixed && !w.inDoor ? null : doorAt(sd, (w.t0 + w.t1) / 2, 0.5), pen = d && !d.half ? d.pen : side[sd]; corners(vol, 'upper', w, sd, pen, slots.upper); const R = reveal(vol, 'upper', w, sd, pen, slots.upper, wallT * 0.8, 'rubber', kit); if (w.open) return; const tm = (w.t0 + w.t1) / 2, lo = vol.pt('upper', clamp(tm - (w.s0 || 0) * 0.5), w.v0, sd), hi = vol.pt('upper', tm, w.v1, sd), nn = vol.nrm('upper', tm, (w.v0 + w.v1) / 2, sd), g = paneGeo(vol, 'upper', w, sd, wallT * 0.55); void R;
+      if (w.port) pen.add('metal', tube(outline(vol, 'upper', w).map(p => V.add(vol.pt('upper', p[0], p[1], sd), vol.nrm('upper', p[0], p[1], sd), 0.006)), 0.013, kit.seg(8, 5), { closed: true }));
+      if (d && !w.fixed) { const n = pen.node_('Window_' + d.id + (wi ? '' : ''), look(lo, nn, V.sub(hi, lo)), { keep: true, acts: [{ t: 'scaleY', to: 0.03 }], label: 'Window', role: 'window', group: 'window', speed: 0.7 }); n.add('glass', g); d.win = n.node; glassNodes.push(n.node); } else pen.add(w.tint ? 'glass2' : 'glass', g);
+    });
+  }
+  // slim rails that close the joints between roof, pillars and walls
+  for (const sd of [1, -1]) { const cnp = sp.canopy, n = kit.seg(vol.L / 0.12, 12), run = (reg, v, r, slot, pen, a = 0, b = 1) => { if (b - a > 0.02) pen.add(slot, tube(Array.from({ length: n + 1 }, (_, i) => V.add(vol.pt(reg, lerp(a, b, i / n), v, sd), vol.nrm(reg, lerp(a, b, i / n), v, sd), -r * 0.35)), r, 6)); }; const e = cnp ? cnp.t1 : 0; if (!sp.openRoof) run('upper', 1, 0.007, slots.roof, side[sd], e, 1); let a = 0; for (const d of (sp.doors || []).filter(q => q.side === sd).sort((p, q) => p.t0 - q.t0)) { run('upper', 0, 0.005, slots.upper, side[sd], a, d.t0); run('upper', 0, 0.005, slots.upper, d.pen, d.t0, d.t1); a = d.t1; } if (!cnp) run('upper', 0, 0.005, slots.upper, side[sd], a, 1); }
+  // roof
+  { const R = sp.roof || [], cnp = sp.canopy, ls = lines(vol, [...R.flatMap(w => [{ t: w.t0, s: 0 }, { t: w.t1, s: 0 }]), ...(cnp ? [{ t: cnp.t0, s: 0 }, { t: cnp.t1, s: 0 }] : [])], step), rows = rowsOf(R.flatMap(w => [w.v0, w.v1]), 0.09); if (!sp.openRoof) for (const [p, g] of strip(vol, 'roof', 1, ls, rows, (t, v) => (cnp && t > cnp.t0 && t < cnp.t1) || R.some(w => t > w.t0 && t < w.t1 && v > w.v0 && v < w.v1) ? null : S.T)) p.add(slots.roof, g);
+    for (const w of R) { const own = w.t1 < 0.5 && w.windscreen ? S.F : w.rear ? S.K : S.T; if (!sp.openRoof) corners(vol, 'roof', w, 1, S.T, slots.roof); const O = reveal(vol, 'roof', w, 1, own, w.hatch ? 'metal' : slots.upper, wallT * (w.hatch ? 1.4 : 0.8), 'rubber', kit); const c = [(w.t0 + w.t1) / 2, (w.v0 + w.v1) / 2], p = vol.pt('roof', c[0], c[1]), n = vol.nrm('roof', c[0], c[1]);
+      if (w.hatch) { const edge = O.P[0], back = vol.pt('roof', w.t1, c[1]), m = M(back[0], back[1] + wallT * 1.2, back[2]); void edge; const h = S.T.node_('Hatch_' + (w.id || 'top'), m, { keep: true, acts: [{ t: 'rot', ax: [1, 0, 0], to: 100 * D }], label: w.label || 'Hatch', role: 'hatch', group: 'door', speed: 1.1 }); const pane = paneGeo(vol, 'roof', w, 1, wallT * 1.1); h.add(w.slot || 'wall', pane); const f = h.sub(look([p[0] - n[0] * wallT, p[1] - n[1] * wallT, p[2] - n[2] * wallT], n, [0, 0, 1])), rad = Math.min((w.t1 - w.t0) * vol.L, 0.9) * 0.46; f.add('structure', ringTorus(rad * 0.94, 0.014, kit.seg(26, 12), 6)); f.add('seat', cyl(rad * 0.66, 0.035, 20, 0.012), M(0, 0, 0.0, Math.PI / 2)); f.add('metal', box(rad * 1.3, 0.03, 0.02, 0.006), M(0, 0, 0.055)); f.add('tint', cyl(0.017, 0.09, 10, 0.004), M(rad * 0.45, 0, 0.05, Math.PI / 2), '#b3251e'); w.pen = h; }
+      else if (w.moon) { const a = vol.pt('roof', w.t0, c[1]), h = S.T.node_('Sunroof', M(...a), { keep: true, acts: [{ t: 'slide', d: [0, 0.035, 0], a: 0, b: 0.25 }, { t: 'slide', d: [0, 0, -(w.t1 - w.t0) * vol.L * 0.8], a: 0.25, b: 1 }], label: 'Sunroof', role: 'sunroof', group: 'window', speed: 0.5 }); h.add('glass2', paneGeo(vol, 'roof', w, 1, wallT * 0.55)); }
+      else own.add(w.tint ? 'glass2' : 'glass', paneGeo(vol, 'roof', w, 1, wallT * 0.55)); } }
+  // floor
+  for (const [p, g] of strip(vol, 'floor', 1, lines(vol, [], 0.3), rowsOf([], 0.12), () => S.B)) p.add(slots.floor, g);
+  // canopy: the whole upper half in glass, a fixed windscreen and a hinged rear part
+  if (sp.canopy) { const c = sp.canopy, arc = (t, w) => { const r = vol.ring(t), a = r.s.upper.at(-1), b = r.s.roof.at(-1), q = w * (a * 2 + b); return q < a ? [vol.pt('upper', t, q / a, 1), vol.nrm('upper', t, q / a, 1)] : q < a + b ? [vol.pt('roof', t, (q - a) / b), vol.nrm('roof', t, (q - a) / b)] : [vol.pt('upper', t, 1 - (q - a - b) / a, -1), vol.nrm('upper', t, 1 - (q - a - b) / a, -1)]; };
+    const piece = (pen, a, b) => pen.add('glass', grid(kit.seg(Math.ceil((b - a) * vol.L / 0.09), 6), kit.seg(30, 16), (u, v) => { const [p, n] = arc(lerp(a, b, u), v); return V.add(p, n, -0.012); })), bow = (pen, t, w = 0.045, th = 0.03) => { const P = Array.from({ length: 33 }, (_, i) => arc(t, i / 32)); pen.add('structure', sweep(P.map(q => q[0]), [[-w / 2, 0], [-w / 2, th], [-w / 2, th], [w / 2, th], [w / 2, th], [w / 2, 0], [w / 2, 0], [-w / 2, 0]].reverse(), { up: i => P[i][1], caps: false })); }; const rail = (pen, a, b, o) => { for (const s of [1, -1]) pen.add(o.slot || 'structure', tube(Array.from({ length: 13 }, (_, i) => { const t = lerp(a, b, i / 12), p = vol.pt('upper', t, 0, s), n = vol.nrm('upper', t, 0.02, s); return V.add(V.add(p, n, 0.008), [0, 1, 0], o.dy || 0); }), o.r || 0.014, 6)); };
+    piece(S.F, c.t0, c.split); bow(S.F, c.t0, 0.03, 0.02); bow(S.F, c.split - 0.006); rail(S.T, c.t0, c.t1, { r: 0.018 }); const hp = vol.pt('roof', c.t1, 0.5), base = vol.dims(c.t1).yb, cn = S.T.node_('Canopy', M(0, base, hp[2]), { keep: true, acts: [{ t: 'rot', ax: [1, 0, 0], to: 38 * D }], label: 'Canopy', role: 'canopy', group: 'door', speed: 0.55 }); piece(cn, c.split + 0.004, c.t1); bow(cn, c.split + 0.016); bow(cn, c.t1 - 0.012, 0.06, 0.035); for (const b of c.bows || []) bow(cn, b); rail(cn, c.split + 0.01, c.t1, { r: 0.012, dy: 0.02 }); c.pen = cn; c.arc = arc;
+  }
+  // end panels
+  for (const e of ['front', 'rear']) {
+    const c = { ...(sp.caps && sp.caps[e]) }; if (c.none) continue; const t = e === 'front' ? 0 : 1, w = [...vol.ring(t).floor.slice(0, 11).reverse(), ...vol.ring(t).wall], half = w.filter((p, i) => !i || Math.hypot(p[0] - w[i - 1][0], p[1] - w[i - 1][1]) > 1e-4), z = vol.z(t), pen = e === 'front' ? S.F : S.K, f = e === 'front' ? M(0, 0, z, 0, Math.PI) : M(0, 0, z), P = [...half.slice(0, -1).map(p => [p[0], p[1]]), [0, half.at(-1)[1]], ...half.slice(0, -1).map(p => [-p[0], p[1]]).reverse()]; const slot = c.slot || slots.cap, wins = c.wins || [];
+    const face = (poly, holes) => prism(poly, 0.001, { bevel: 0, holes, back: false }), glaze = (p, q) => { p.add('glass', plate(q[2], q[3], 0.004, q[4]), M(q[0], q[1], -0.02)); p.add('rubber', tube(rrect(q[2], q[3], q[4], 5, q[0], q[1]).map(a => [a[0], a[1], 0.002]), 0.008, 5, { closed: true })); }, hol = q => rrect(q[2], q[3], q[4], 5, q[0], q[1]);
+    if (c.doors === 'double') for (const sd of [1, -1]) { const poly = [[0, half[0][1]], ...half.map(p => [p[0], p[1]])], q = sd > 0 ? poly : poly.map(p => [-p[0], p[1]]).reverse(), x = Math.max(...half.map(p => p[0])), n = pen.node_('Door_rear_' + (sd > 0 ? 'L' : 'R'), M(sd * x, 0, z), { keep: true, acts: [{ t: 'rot', ax: [0, 1, 0], to: sd * 100 * D }], label: 'Rear door', role: 'door', group: 'door', speed: 1.1 }), ws = wins.filter(a => a[0] * sd > 0); n.add(slot, face(q, ws.map(hol)), f); n.sub(M(0, 0, z - 0.05, 0, Math.PI)).add('skin', face(q.map(p => [-p[0], p[1]]).reverse(), ws.map(a => hol([-a[0], ...a.slice(1)])))); for (const a of ws) glaze(n.sub(f), a); n.add('metal', box(0.02, 0.32, 0.02, 0.006), M(sd * 0.05, half[0][1] + 0.62, z + 0.03)); n.add('rubber', tube(q.map(p => [p[0] * 0.995, p[1], z + 0.004]), 0.008, 5, { closed: true })); }
+    else if (c.doors === 'ramp') { const n = pen.node_('Ramp', M(0, half[0][1], z), { keep: true, acts: [{ t: 'rot', ax: [1, 0, 0], to: -104 * D }], label: 'Ramp', role: 'door', group: 'door', speed: 0.45 }); const in2 = inset(P, 0.05); n.add(slot, prism(in2, 0.05, { bevel: 0.006 }), M(0, 0, z - 0.035)); for (let k = 0; k < 5; k++) { const y = lerp(half[0][1] + 0.16, half.at(-1)[1] - 0.22, k / 4); n.add('metal', box(Math.max(0.3, vol.halfW(z + 0.01, y) * 1.55), 0.03, 0.025, 0.008), M(0, y, z + 0.028)); } n.add('tint', box(0.03, 0.3, 0.03, 0.01), M(half[0][0] * 0.55, half[0][1] + 0.7, z + 0.05), '#c43a24'); pen.add(slot, prism(P, 0.02, { bevel: 0, holes: [in2.map(q => [...q])] }), M(0, 0, z - 0.02)); }
+    else { pen.add(slot, face(P, wins.map(hol)), f); for (const a of wins) glaze(pen.sub(f), a); }
+  }
+  return { doors: sp.doors || [], doorPen, glassNodes };
+}
+// frame that follows the cross-section, set in from the liner
+export function rib(pen, vol, t, { w = 0.04, d = 0.035, off = 0, slot = 'structure', from = 0, holes = false, kit } = {}) { const r = vol.ring(t), P = [], N = [], put = (reg, v, s) => { P.push(vol.pt(reg, t, v, s)); N.push(vol.nrm(reg, t, v, s)); }; void r; for (let k = 0; k <= 8; k++) if (k / 8 >= from) put('lower', k / 8, 1); for (let k = 1; k <= 8; k++) put('upper', k / 8, 1); for (let k = 1; k < 14; k++) put('roof', k / 14, 1); for (let k = 8; k >= 1; k--) put('upper', k / 8, -1); for (let k = 8; k >= 0; k--) if (k / 8 >= from) put('lower', k / 8, -1); pen.add(slot, sweep(P.map((p, i) => V.add(p, N[i], off)), [[-w / 2, 0], [-w / 2, d], [-w / 2, d], [w / 2, d], [w / 2, d], [w / 2, 0]].reverse(), { up: i => N[i], loop: false, caps: false })); void holes; void kit; }
+export function tubeRib(pen, vol, t, r = 0.02, off = 0.05, slot = 'metal', from = 0) { const P = [], put = (reg, v, s) => P.push(V.add(vol.pt(reg, t, v, s), vol.nrm(reg, t, v, s), off)); for (let k = 0; k <= 6; k++) if (k / 6 >= from) put('lower', k / 6, 1); for (let k = 1; k <= 7; k++) put('upper', k / 7, 1); for (let k = 1; k < 10; k++) put('roof', k / 10, 1); for (let k = 7; k >= 1; k--) put('upper', k / 7, -1); for (let k = 6; k >= 0; k--) if (k / 6 >= from) put('lower', k / 6, -1); pen.add(slot, tube(P, r, 8)); return P; }
+void THREE; void circle;
